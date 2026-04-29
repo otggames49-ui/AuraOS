@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Aura OS - Full Version</title>
+    <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-database-compat.js"></script>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    
+    <style>
+        :root { --neon: #00f2ff; --bg: #050505; --glass: rgba(255, 255, 255, 0.05); }
+        body { background: var(--bg); color: white; font-family: 'Segoe UI', Tahoma, sans-serif; margin: 0; height: 100vh; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+        .screen { display: none; width: 90%; max-width: 400px; text-align: center; animation: slideIn 0.4s ease-out; }
+        .active { display: block; }
+        @keyframes slideIn { from { opacity: 0; transform: scale(0.9); } to { opacity: 1; transform: scale(1); } }
+
+        /* Neon Styles */
+        h1 { color: var(--neon); text-shadow: 0 0 15px var(--neon); margin-bottom: 5px; }
+        p { color: #888; font-size: 14px; margin-bottom: 20px; }
+        input { width: 100%; padding: 12px; margin: 8px 0; background: #111; border: 1px solid #333; border-radius: 10px; color: white; box-sizing: border-box; outline: none; }
+        input:focus { border-color: var(--neon); box-shadow: 0 0 10px var(--neon); }
+        button { width: 100%; padding: 12px; background: var(--neon); color: black; border: none; border-radius: 10px; font-weight: bold; cursor: pointer; margin-top: 10px; }
+
+        /* PIN Keypad */
+        .dots { display: flex; justify-content: center; gap: 15px; margin: 20px 0; }
+        .dot { width: 15px; height: 15px; border: 2px solid var(--neon); border-radius: 50%; transition: 0.3s; }
+        .dot.fill { background: var(--neon); box-shadow: 0 0 15px var(--neon); }
+        .keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+        .key { background: var(--glass); padding: 15px; border-radius: 12px; font-size: 20px; border: 1px solid #222; cursor: pointer; transition: 0.2s; }
+        .key:active { background: var(--neon); color: black; box-shadow: 0 0 15px var(--neon); }
+
+        /* Dashboard Grid */
+        .dashboard { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; margin-top: 20px; }
+        .app-item { text-align: center; text-decoration: none; color: white; transition: 0.3s; }
+        .app-item:active { transform: scale(0.9); }
+        .icon { width: 60px; height: 60px; background: var(--glass); border: 2px solid var(--neon); border-radius: 18px; display: flex; align-items: center; justify-content: center; margin: 0 auto 5px; font-weight: bold; font-size: 12px; transition: 0.3s; }
+        .app-name { font-size: 10px; color: #aaa; }
+    </style>
+</head>
+<body>
+
+    <div id="login-screen" class="screen">
+        <h1>AURA OS</h1>
+        <p id="login-msg">تسجيل دخول جهاز جديد</p>
+        <input type="email" id="email" placeholder="البريد الإلكتروني">
+        <input type="password" id="pass" placeholder="كلمة المرور">
+        <button onclick="handleAuth()">استمرار</button>
+    </div>
+
+    <div id="pin-screen" class="screen">
+        <h1 id="pin-title">رمز الدخول</h1>
+        <p id="pin-msg">أدخل الرمز المكون من 4 أرقام</p>
+        <div class="dots"><div class="dot"></div><div class="dot"></div><div class="dot"></div><div class="dot"></div></div>
+        <div class="keypad" id="keypad"></div>
+    </div>
+
+    <div id="dash-screen" class="screen" style="max-width: 500px;">
+        <h1 style="font-size: 22px;">أهلاً بك في Aura</h1>
+        <p id="user-display" style="margin-bottom: 10px;"></p>
+        <div class="dashboard" id="apps-grid"></div>
+    </div>
+
+    <script>
+        // --- إعدادات FIREBASE ---
+        const firebaseConfig = {
+            apiKey: "AIzaSyCiNd5oPKqvR3e3TteKF9vYG-67rUiC0Qo",
+            authDomain: "aura-os-aa14c.firebaseapp.com",
+            projectId: "aura-os-aa14c",
+            storageBucket: "aura-os-aa14c.firebasestorage.app",
+            messagingSenderId: "598977786126",
+            appId: "1:598977786126:web:dbb7f6dcdad6281ad7275f",
+            databaseURL: "https://aura-os-aa14c-default-rtdb.firebaseio.com" // تأكد من هذا الرابط
+        };
+        firebase.initializeApp(firebaseConfig);
+        const db = firebase.database();
+        const tg = window.Telegram.WebApp;
+        tg.expand();
+
+        let currentInput = "";
+        let userState = { email: "", pin: "", deviceID: "" };
+        let mode = "login"; // login, create_pin, confirm_pin, verify_pin
+
+        // 1. توليد بصمة جهاز بسيطة
+        function getDeviceID() {
+            let id = localStorage.getItem('aura_device_id');
+            if (!id) {
+                id = 'dev_' + Math.random().toString(36).substr(2, 9);
+                localStorage.setItem('aura_device_id', id);
+            }
+            return id;
+        }
+
+        // 2. فحص الحالة عند التشغيل
+        window.onload = async () => {
+            userState.deviceID = getDeviceID();
+            const localMail = localStorage.getItem('aura_email');
+            
+            if (localMail) {
+                userState.email = localMail;
+                showScreen('pin-screen');
+                mode = "verify_pin";
+                document.getElementById('pin-msg').innerText = "أدخل الرمز لفتح النظام";
+            } else {
+                showScreen('login-screen');
+            }
+            renderKeypad();
+        };
+
+        // 3. التعامل مع تسجيل الدخول
+        async function handleAuth() {
+            const email = document.getElementById('email').value.replace(/\./g, '_');
+            const pass = document.getElementById('pass').value;
+            
+            if(!email || !pass) return alert("امسح الغباش عن عينك واكتب بياناتك!");
+
+            const snapshot = await db.ref('users/' + email).once('value');
+            const userData = snapshot.val();
+
+            if (userData) {
+                // مستخدم قديم دخل من جهاز جديد
+                if (userData.pass === pass) {
+                    userState.email = email;
+                    userState.pin = userData.pin;
+                    mode = "verify_pin";
+                    showScreen('pin-screen');
+                    document.getElementById('pin-msg').innerText = "جهاز جديد! أكد الرمز الخاص بحسابك";
+                } else { alert("كلمة المرور غلط!"); }
+            } else {
+                // مستخدم جديد كلياً
+                userState.email = email;
+                userState.pass = pass;
+                mode = "create_pin";
+                showScreen('pin-screen');
+                document.getElementById('pin-title').innerText = "إنشاء الرمز";
+                document.getElementById('pin-msg').innerText = "اختر رمزاً من 4 أرقام";
+            }
+        }
+
+        // 4. لوحة الأرقام والمنطق الخاص بالـ PIN
+        function renderKeypad() {
+            const container = document.getElementById('keypad');
+            for(let i=1; i<=9; i++) {
+                let k = document.createElement('div');
+                k.className = 'key'; k.innerText = i;
+                k.onclick = () => press(i);
+                container.appendChild(k);
+            }
+            let del = document.createElement('div'); del.className = 'key'; del.innerText = "✕";
+            del.onclick = () => { currentInput = ""; updateDots(); };
+            container.appendChild(del);
+            
+            let zero = document.createElement('div'); zero.className = 'key'; zero.innerText = "0";
+            zero.onclick = () => press(0);
+            container.appendChild(zero);
+        }
+
+        let firstPin = "";
+        async function press(num) {
+            if (currentInput.length < 4) {
+                currentInput += num;
+                updateDots();
+                if (currentInput.length === 4) {
+                    processPin();
+                }
+            }
+        }
+
+        async function processPin() {
+            if (mode === "create_pin") {
+                firstPin = currentInput;
+                currentInput = "";
+                mode = "confirm_pin";
+                document.getElementById('pin-msg').innerText = "أعد كتابة الرمز للتأكيد";
+                updateDots();
+            } 
+            else if (mode === "confirm_pin") {
+                if (currentInput === firstPin) {
+                    // حفظ المستخدم الجديد في Firebase
+                    await db.ref('users/' + userState.email).set({
+                        pass: userState.pass,
+                        pin: currentInput,
+                        createdDevice: userState.deviceID
+                    });
+                    loginSuccess();
+                } else {
+                    alert("الرموز ما تطابقت! ابدأ من جديد");
+                    mode = "create_pin"; currentInput = ""; updateDots();
+                }
+            }
+            else if (mode === "verify_pin") {
+                const snapshot = await db.ref('users/' + userState.email + '/pin').once('value');
+                if (currentInput === snapshot.val().toString()) {
+                    loginSuccess();
+                } else {
+                    alert("الرمز خطأ! سيتم طردك");
+                    location.reload();
+                }
+            }
+        }
+
+        function loginSuccess() {
+            localStorage.setItem('aura_email', userState.email);
+            showScreen('dash-screen');
+            document.getElementById('user-display').innerText = userState.email.replace(/_/g, '.');
+            loadApps();
+        }
+
+        function updateDots() {
+            const dots = document.querySelectorAll('.dot');
+            dots.forEach((d, i) => d.classList.toggle('fill', i < currentInput.length));
+        }
+
+        function showScreen(id) {
+            document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+            document.getElementById(id).classList.add('active');
+        }
+
+        // 5. تحميل تطبيقات Aura
+        function loadApps() {
+            const apps = [
+                { name: "WhatsApp", color: "#25D366", url: "https://web.whatsapp.com" },
+                { name: "YouTube", color: "#FF0000", url: "https://m.youtube.com" },
+                { name: "Instagram", color: "#E1306C", url: "https://instagram.com" },
+                { name: "Facebook", color: "#1877F2", url: "https://facebook.com" },
+                { name: "Chess", color: "#81B64C", url: "https://chess.com" },
+                { name: "Mega", color: "#D92121", url: "https://mega.nz" },
+                { name: "CapCut", color: "#FFFFFF", url: "https://capcut.com" },
+                { name: "ChatGPT", color: "#10A37F", url: "https://chatgpt.com" },
+                { name: "Discord", color: "#5865F2", url: "https://discord.com" }
+            ];
+            const grid = document.getElementById('apps-grid');
+            grid.innerHTML = "";
+            apps.forEach(app => {
+                const item = document.createElement('div');
+                item.className = 'app-item';
+                item.onclick = () => tg.openLink(app.url);
+                item.innerHTML = `
+                    <div class="icon" style="border-color: ${app.color}; box-shadow: 0 0 10px ${app.color}44;">
+                        ${app.name.substring(0, 2)}
+                    </div>
+                    <div class="app-name">${app.name}</div>
+                `;
+                grid.appendChild(item);
+            });
+        }
+    </script>
+</body>
+</html>
